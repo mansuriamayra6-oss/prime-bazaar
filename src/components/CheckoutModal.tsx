@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { Address, Order, CheckoutQuote } from '../types';
 import { api } from '../services/api';
+import { PincodeServiceabilityChecker, DelhiveryServiceabilityData } from './PincodeServiceabilityChecker';
 import { 
   X, 
   MapPin, 
@@ -109,6 +110,7 @@ export const CheckoutModal: React.FC = () => {
   const [useStoreCredit, setUseStoreCredit] = useState(false);
   const [buyerGstin, setBuyerGstin] = useState('');
   const [intlQuote, setIntlQuote] = useState<any>(null);
+  const [delhiveryCheck, setDelhiveryCheck] = useState<DelhiveryServiceabilityData | null>(null);
 
   // Backend Payment Intent
   const [paymentIntent, setPaymentIntent] = useState<any>(null);
@@ -155,6 +157,15 @@ export const CheckoutModal: React.FC = () => {
     [cart]
   );
 
+  const checkoutServiceabilityItems = useMemo(
+    () =>
+      cart.map(c => ({
+        productId: c.productId,
+        sellerId: c.offerSellerId || c.product.sellerId,
+      })),
+    [cart]
+  );
+
   // Refresh authoritative backend checkout quote whenever cart/coupon/giftcard/storeCredit changes
   useEffect(() => {
     if (!isCheckoutOpen || cart.length === 0) return;
@@ -190,12 +201,16 @@ export const CheckoutModal: React.FC = () => {
     [intlCountries, countryCode]
   );
   const isCodAllowedForCountry = selectedCountryConfig.codAllowed !== false;
+  const isDelhiveryCodBlocked = Boolean(
+    countryCode === 'IN' && delhiveryCheck && (!delhiveryCheck.serviceable || !delhiveryCheck.cod_available)
+  );
+  const isCodEligible = isCodAllowedForCountry && !isDelhiveryCodBlocked;
 
   useEffect(() => {
-    if (!isCodAllowedForCountry && paymentMethod === 'cod') {
+    if (!isCodEligible && paymentMethod === 'cod') {
       setPaymentMethod('cashfree');
     }
-  }, [isCodAllowedForCountry, paymentMethod]);
+  }, [isCodEligible, paymentMethod]);
 
   useEffect(() => {
     if (!isCheckoutOpen || cart.length === 0) return;
@@ -682,6 +697,17 @@ export const CheckoutModal: React.FC = () => {
                   </label>
                 ))}
 
+                {countryCode === 'IN' && (
+                  <PincodeServiceabilityChecker
+                    title="Verify Delivery & Multi-Vendor Pickup Serviceability"
+                    initialPincode={currentAddress?.pinCode || ''}
+                    autoCheckOnValidInitial
+                    items={checkoutServiceabilityItems}
+                    compact
+                    onResultChange={setDelhiveryCheck}
+                  />
+                )}
+
                 {/* Continue button */}
                 <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 flex justify-between items-center">
                   <div>
@@ -767,6 +793,18 @@ export const CheckoutModal: React.FC = () => {
                     Cancel
                   </button>
                 </div>
+                {countryCode === 'IN' && (
+                  <div className="pt-2">
+                    <PincodeServiceabilityChecker
+                      title="Check PIN Code Before Saving"
+                      initialPincode={newPinCode}
+                      autoCheckOnValidInitial={/^[1-9][0-9]{5}$/.test(newPinCode.trim())}
+                      items={checkoutServiceabilityItems}
+                      compact
+                      onResultChange={setDelhiveryCheck}
+                    />
+                  </div>
+                )}
               </form>
             )}
           </div>
@@ -790,20 +828,33 @@ export const CheckoutModal: React.FC = () => {
             </div>
 
             {currentAddress && (
-              <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span className="truncate text-zinc-700 dark:text-zinc-300">
-                    Delivering to <strong className="text-zinc-900 dark:text-white">{currentAddress.fullName}</strong> · {currentAddress.city} ({currentAddress.pinCode})
-                  </span>
+              <div className="space-y-2">
+                <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span className="truncate text-zinc-700 dark:text-zinc-300">
+                      Delivering to <strong className="text-zinc-900 dark:text-white">{currentAddress.fullName}</strong> · {currentAddress.city} ({currentAddress.pinCode})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setStep('address')}
+                    className="text-emerald-600 font-bold hover:underline shrink-0 text-[11px]"
+                  >
+                    Change
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setStep('address')}
-                  className="text-emerald-600 font-bold hover:underline shrink-0 text-[11px]"
-                >
-                  Change
-                </button>
+
+                {countryCode === 'IN' && (
+                  <PincodeServiceabilityChecker
+                    title="Delhivery Serviceability & COD Status"
+                    initialPincode={currentAddress.pinCode}
+                    autoCheckOnValidInitial
+                    items={checkoutServiceabilityItems}
+                    compact
+                    onResultChange={setDelhiveryCheck}
+                  />
+                )}
               </div>
             )}
 
@@ -1235,17 +1286,21 @@ export const CheckoutModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Option 3: Cash On Delivery (COD) with Anti-Fraud Verification */}
+              {/* Option 3: Cash On Delivery (COD) with Anti-Fraud & Delhivery PIN Verification */}
               <div
                 onClick={() => {
                   if (!isCodAllowedForCountry) {
                     notify(`Cash on Delivery is unavailable for international shipments to ${selectedCountryConfig.countryName}.`);
                     return;
                   }
+                  if (isDelhiveryCodBlocked) {
+                    notify(`Cash on Delivery is unavailable for PIN code ${delhiveryCheck?.pincode || currentAddress?.pinCode}.`);
+                    return;
+                  }
                   setPaymentMethod('cod');
                 }}
                 className={`p-4 rounded-2xl border transition-all ${
-                  !isCodAllowedForCountry
+                  !isCodEligible
                     ? 'opacity-50 cursor-not-allowed border-zinc-200 dark:border-zinc-800 bg-zinc-100/60 dark:bg-zinc-900'
                     : paymentMethod === 'cod'
                     ? 'cursor-pointer border-emerald-600 bg-emerald-50/40 dark:bg-emerald-950/20 ring-1 ring-emerald-600'
@@ -1256,13 +1311,13 @@ export const CheckoutModal: React.FC = () => {
                   <input
                     type="radio"
                     name="paymentMethod"
-                    disabled={!isCodAllowedForCountry}
+                    disabled={!isCodEligible}
                     checked={paymentMethod === 'cod'}
-                    onChange={() => isCodAllowedForCountry && setPaymentMethod('cod')}
+                    onChange={() => isCodEligible && setPaymentMethod('cod')}
                     className="mt-1 accent-emerald-600 w-4 h-4 cursor-pointer"
                   />
                   <div className="flex-1 text-xs">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <Truck className="w-4 h-4 text-emerald-600" />
                       <span className="font-bold text-sm text-zinc-900 dark:text-white">
                         Cash on Delivery (COD)
@@ -1272,11 +1327,23 @@ export const CheckoutModal: React.FC = () => {
                           India Only
                         </span>
                       )}
+                      {isCodAllowedForCountry && isDelhiveryCodBlocked && (
+                        <span className="text-[10px] font-bold text-amber-700 bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 rounded">
+                          COD unavailable for PIN {delhiveryCheck?.pincode}
+                        </span>
+                      )}
+                      {isCodEligible && delhiveryCheck?.cod_available && (
+                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded">
+                          COD available ({delhiveryCheck.pincode})
+                        </span>
+                      )}
                     </div>
                     <p className="text-zinc-500 mt-1">
-                      {isCodAllowedForCountry
-                        ? 'Pay cash or UPI at your doorstep upon package inspection.'
-                        : `Prepaid gateway required for cross-border shipments to ${selectedCountryConfig.countryName}.`}
+                      {!isCodAllowedForCountry
+                        ? `Prepaid gateway required for cross-border shipments to ${selectedCountryConfig.countryName}.`
+                        : isDelhiveryCodBlocked
+                        ? delhiveryCheck?.remarks || 'Delhivery B2C COD is not available for this destination or seller warehouse.'
+                        : 'Pay cash or UPI at your doorstep upon package inspection.'}
                     </p>
 
                     {paymentMethod === 'cod' && (

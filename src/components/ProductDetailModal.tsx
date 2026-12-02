@@ -4,6 +4,7 @@ import { Breadcrumbs } from './Breadcrumbs';
 import { buildBreadcrumbs, resolveProductPrimaryDepartment } from '../data/categories';
 import { api } from '../services/api';
 import { ProductQuestion, Review, ReviewMedia, SellerOffer } from '../types';
+import { PincodeServiceabilityChecker, DelhiveryServiceabilityData } from './PincodeServiceabilityChecker';
 import {
   X,
   Star,
@@ -108,8 +109,7 @@ export const ProductDetailModal: React.FC = () => {
   const [selectedColor, setSelectedColor] = useState<string>('');
   const [selectedSize, setSelectedSize] = useState<string>('');
   const [selectedPayMode, setSelectedPayMode] = useState<'cashfree' | 'upi' | 'card' | 'netbanking' | 'cod'>('cashfree');
-  const [pincode, setPincode] = useState('');
-  const [pincodeChecked, setPincodeChecked] = useState(false);
+  const [pincodeCheckResult, setPincodeCheckResult] = useState<DelhiveryServiceabilityData | null>(null);
   const [shared, setShared] = useState(false);
   const [viewMode, setViewMode] = useState<'image' | 'video' | '360'>('image');
   const [rotation360, setRotation360] = useState(0);
@@ -171,7 +171,7 @@ export const ProductDetailModal: React.FC = () => {
     setActiveImageIdx(0);
     setSelectedColor(selectedProduct.colors[0]?.name || '');
     setSelectedSize(selectedProduct.sizes.find(s => s.available)?.size || '');
-    setPincodeChecked(false);
+    setPincodeCheckResult(null);
     setViewMode('image');
     setRotation360(0);
     setIsHoverZoomed(false);
@@ -366,7 +366,9 @@ export const ProductDetailModal: React.FC = () => {
   const wishlisted = isWishlisted(product.id);
   const compared = isCompared(product.id);
   const priceDropAlert = hasPriceAlert(product.id);
-  const isCodAvailable = activeOffer ? activeOffer.codAvailable !== false : product.codAvailable !== false;
+  const baseCodAvailable = activeOffer ? activeOffer.codAvailable !== false : product.codAvailable !== false;
+  const isCodAvailable =
+    baseCodAvailable && (!pincodeCheckResult || !pincodeCheckResult.ok || pincodeCheckResult.cod_available);
   const effectivePayMode = !isCodAvailable && selectedPayMode === 'cod' ? 'cashfree' : selectedPayMode;
 
   const currentColor = selectedColor || product.colors[0]?.name || '';
@@ -427,16 +429,6 @@ export const ProductDetailModal: React.FC = () => {
     navigator.clipboard?.writeText?.(window.location.href);
     notify('Product referral link copied! +50 Bazaar Coins credited');
     setTimeout(() => setShared(false), 3000);
-  };
-
-  const handleCheckPincode = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (pincode.length === 6) {
-      setPincodeChecked(true);
-      notify('Express delivery available at your location!');
-    } else {
-      notify('Please enter a valid 6-digit Indian PIN code.');
-    }
   };
 
   const handleImageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1088,45 +1080,15 @@ export const ProductDetailModal: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Delivery check */}
-                <div className="mt-6 p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-800">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900 dark:text-white mb-2">
-                    <MapPin className="w-4 h-4 text-rose-600" />
-                    <span>Delivery Date & Return Coverage</span>
-                  </div>
-                  <form onSubmit={handleCheckPincode} className="flex gap-2">
-                    <input
-                      type="text"
-                      maxLength={6}
-                      placeholder="Enter 6-digit Pincode (e.g. 400050)"
-                      value={pincode}
-                      onChange={e => setPincode(e.target.value.replace(/\D/g, ''))}
-                      className="flex-1 px-3 py-2 text-xs bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-lg text-zinc-900 dark:text-white focus:outline-none focus:border-zinc-900"
-                    />
-                    <button
-                      type="submit"
-                      className="px-4 py-2 bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 text-xs font-semibold rounded-lg hover:bg-zinc-800 transition-colors"
-                    >
-                      Check
-                    </button>
-                  </form>
-                  {pincodeChecked && (
-                    <div className="mt-3 text-xs space-y-1.5 text-zinc-600 dark:text-zinc-300">
-                      <p className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 font-medium">
-                        <Check className="w-3.5 h-3.5" />
-                        <span>
-                          Express Delivery by <strong>Tomorrow, 5:00 PM</strong>
-                        </span>
-                      </p>
-                      <p className="flex items-center gap-2">
-                        <Truck className="w-3.5 h-3.5 text-zinc-400" />
-                        <span>
-                          {product.price > 999 ? 'Free shipping included' : '₹49 standard shipping (Free ₹999+)'} ·{' '}
-                          {product.returnPeriodDays}-day returns
-                        </span>
-                      </p>
-                    </div>
-                  )}
+                {/* Delhivery B2C Delivery & Warehouse Serviceability Check */}
+                <div className="mt-6">
+                  <PincodeServiceabilityChecker
+                    title="Delivery & Return Coverage"
+                    sellerIds={displaySellerId ? [displaySellerId] : undefined}
+                    productIds={[product.id]}
+                    extraNotes={`${product.price > 999 ? 'Free shipping included' : '₹49 standard shipping (Free ₹999+)'} · ${product.returnPeriodDays}-day returns`}
+                    onResultChange={setPincodeCheckResult}
+                  />
                 </div>
 
                 {/* Specs */}

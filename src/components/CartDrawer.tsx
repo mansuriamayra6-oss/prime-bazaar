@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useMarketplace } from '../context/MarketplaceContext';
+import { PincodeServiceabilityChecker } from './PincodeServiceabilityChecker';
 import {
   X,
   Trash2,
@@ -41,6 +42,15 @@ export const CartDrawer: React.FC = () => {
 
   const [couponInput, setCouponInput] = useState('');
   const [useCoinsDiscount, setUseCoinsDiscount] = useState(false);
+
+  const cartServiceabilityItems = useMemo(
+    () =>
+      cart.map(item => ({
+        productId: item.productId,
+        sellerId: item.offerSellerId || item.product.sellerId,
+      })),
+    [cart]
+  );
 
   if (!isCartOpen) return null;
 
@@ -226,9 +236,15 @@ export const CartDrawer: React.FC = () => {
             </div>
           )}
 
-          {/* Coupon and Coins Modules (shown if cart has items) */}
+          {/* Delivery PIN Code Checker, Coupon & Coins Modules (shown if cart has items) */}
           {cart.length > 0 && (
             <div className="space-y-4 pt-2">
+              <PincodeServiceabilityChecker
+                title="Check Delivery PIN Code"
+                items={cartServiceabilityItems}
+                compact
+              />
+
               <div className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-800/40 border border-zinc-200 dark:border-zinc-800">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-white mb-2">
                   <Tag className="w-3.5 h-3.5 text-rose-600" />

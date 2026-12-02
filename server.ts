@@ -72,6 +72,8 @@ import {
   sanitizeBankForApi,
 } from './src/server/paymentFinanceEngine.ts';
 import { dbSellerWallets } from './src/server/v1Router.ts';
+import { createShippingRouter } from './src/server/shippingRouter.ts';
+import { getDelhiveryConfig } from './src/server/delhiveryService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -237,6 +239,11 @@ const financeAndPaymentsRouter = createFinanceAndPaymentsRouter({
 app.use('/api/v1', financeAndPaymentsRouter);
 app.use('/api', financeAndPaymentsRouter);
 
+// Mount Phase 9 (Delhivery B2C Pincode Serviceability & Multi-Vendor Warehouse Shipping)
+const shippingRouter = createShippingRouter();
+app.use('/api/v1', shippingRouter);
+app.use('/api', shippingRouter);
+
 
 // ==========================================
 // BREVO (SENDINBLUE) TRANSACTIONAL EMAIL SERVICE
@@ -284,7 +291,12 @@ async function sendBrevoEmailOtp(
   const smtpPort = parseInt(String(process.env.SMTP_PORT || '587').replace(/[^\d]/g, ''), 10) || 587;
   const smtpUser = (process.env.SMTP_USER || '').trim();
   const smtpPass = (process.env.SMTP_PASS || '').trim();
-  const isEnabled = process.env.EMAIL_DELIVERY_ENABLED !== 'false';
+  const hasSmtp = Boolean(smtpHost && smtpUser && smtpPass);
+  const hasCredentials = hasSmtp || Boolean(apiKey);
+  const rawEnabledFlag = (process.env.EMAIL_DELIVERY_ENABLED || '').trim().toLowerCase();
+  const isEnabled = hasCredentials
+    ? rawEnabledFlag !== 'disabled' && rawEnabledFlag !== 'off'
+    : rawEnabledFlag !== 'false';
   const fromEmail = (
     process.env.EMAIL_FROM_ADDRESS ||
     process.env.BREVO_SENDER_EMAIL ||
@@ -300,17 +312,20 @@ async function sendBrevoEmailOtp(
   const timeoutMs = parseInt(String(process.env.EMAIL_DELIVERY_TIMEOUT_MS || '15000').replace(/[^\d]/g, ''), 10) || 15000;
 
   if (!isEnabled) {
-    console.log('[Brevo Email] Email delivery disabled via EMAIL_DELIVERY_ENABLED=false.');
-    return { success: false, error: 'Email delivery is disabled (EMAIL_DELIVERY_ENABLED=false).' };
+    console.log('[Brevo Email] Email delivery disabled via EMAIL_DELIVERY_ENABLED.');
+    return { success: false, error: 'Email delivery is disabled.' };
   }
 
-  const hasSmtp = Boolean(smtpHost && smtpUser && smtpPass);
-  if (!hasSmtp && !apiKey) {
+  if (!hasCredentials) {
     console.log('[Brevo Email] Missing Brevo SMTP credentials (SMTP_HOST/SMTP_USER/SMTP_PASS) and BREVO_API_KEY.');
     return {
       success: false,
       error: 'Missing Brevo SMTP or API credentials in environment secrets.',
     };
+  }
+
+  if (rawEnabledFlag === 'false') {
+    console.log('[Brevo Email] Brevo credentials are configured; proceeding with email delivery (overriding template EMAIL_DELIVERY_ENABLED=false).');
   }
 
   const safeRecipientName = (recipientName || 'Partner')
@@ -793,6 +808,7 @@ app.get('/api/health', (req, res) => {
 
   const cf = getCashfreeConfig();
 
+  const dlv = getDelhiveryConfig();
   res.json({
     status: 'ONLINE',
     service: 'Prime Bazaar Core Marketplace Engine',
@@ -800,6 +816,7 @@ app.get('/api/health', (req, res) => {
     platform: 'Android & Web Full-Stack',
     environment: process.env.NODE_ENV || 'development',
     brevoConfigured: hasSmtp || hasApiKey,
+    emailDeliveryEnabled: hasSmtp || hasApiKey,
     brevoTransport: hasSmtp ? 'smtp' : hasApiKey ? 'api' : 'none',
     brevoSender:
       process.env.EMAIL_FROM_ADDRESS ||
@@ -809,6 +826,8 @@ app.get('/api/health', (req, res) => {
     cashfreeConfigured: cf.configured,
     cashfreeEnv: cf.env,
     cashfreeApiVersion: cf.apiVersion,
+    delhiveryConfigured: dlv.configured,
+    delhiveryEnv: dlv.environment,
     uptimeSeconds: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
   });

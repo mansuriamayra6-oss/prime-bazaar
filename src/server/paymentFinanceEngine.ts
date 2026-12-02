@@ -22,6 +22,7 @@ import {
   getCapturedPaidAmountForOrder,
 } from './cashfreeAndPayments.ts';
 import { maskBankAccountNumber, recordAuditLog } from './auditAndRbac.ts';
+import { ensureWarehousesSeeded, warehouses } from './warehouseAndShipping.ts';
 
 // =============================================================================
 // PHASE 8: PAYMENT SPLITS, SELLER KYC/BANK/PICKUP, GST TCS, COMMISSION INVOICES & WEBHOOK LOGS
@@ -751,6 +752,42 @@ export function upsertSellerPickupAddress(params: {
     state: rec.state,
     pinCode: rec.pincode,
   };
+
+  // Keep seller warehouse registry synchronized with the seller's pickup location
+  try {
+    ensureWarehousesSeeded();
+    const existingWh = Array.from(warehouses.values()).find((w) => w.sellerId === params.sellerId && w.isActive);
+    if (existingWh && rec.isDefault) {
+      existingWh.address = rec.addressLine1;
+      existingWh.city = rec.city;
+      existingWh.state = rec.state;
+      existingWh.pincode = rec.pincode;
+      existingWh.contactName = rec.contactName;
+      existingWh.contactPhone = rec.phone;
+      existingWh.updatedAt = now;
+    } else if (!existingWh) {
+      const whId = `wh-${params.sellerId}`;
+      warehouses.set(whId, {
+        id: whId,
+        sellerId: params.sellerId,
+        code: `WH-${params.sellerId.toUpperCase()}`,
+        name: `${seller.businessName} (${rec.label})`,
+        address: rec.addressLine1,
+        city: rec.city,
+        state: rec.state,
+        pincode: rec.pincode,
+        contactName: rec.contactName,
+        contactPhone: rec.phone,
+        operatingHours: '09:00-20:00',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  } catch {
+    // Non-blocking warehouse sync
+  }
+
   return rec;
 }
 

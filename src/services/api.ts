@@ -857,6 +857,33 @@ export const api = {
       if (!res.ok) throw new Error('Analytics export failed');
       return res.blob();
     },
+    getDelhiveryStatus: async () => apiRequest('/api/admin/shipping/delhivery/status'),
+    testDelhiveryPincode: async (payload: {
+      pincode: string;
+      checkSellerWarehouses?: boolean;
+      sellerIds?: string[];
+    }) => {
+      const token = getAuthToken();
+      const res = await fetch('/api/admin/shipping/delhivery/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(data?.error || 'Admin authentication required.');
+      }
+      if (data && typeof data === 'object' && ('result' in data || 'delhivery' in data)) {
+        return data;
+      }
+      if (!res.ok) {
+        throw new Error(data?.error || `HTTP error ${res.status}`);
+      }
+      return data;
+    },
   },
 
   // Phase 6 Multi-Seller Offers & Split Suborder APIs
@@ -1125,6 +1152,63 @@ export const api = {
         setAuthToken(res.token);
       }
       return res;
+    },
+  },
+
+  // Phase 9: Delhivery B2C Pincode Serviceability & Multi-Vendor Warehouse Checks
+  shipping: {
+    checkServiceability: async (
+      pincode: string,
+      opts?: {
+        sellerId?: string;
+        sellerIds?: string[];
+        productId?: string;
+        productIds?: string[];
+        fresh?: boolean;
+      }
+    ) => {
+      const qs = new URLSearchParams();
+      qs.set('pincode', pincode.trim());
+      if (opts?.sellerId) qs.set('sellerId', opts.sellerId);
+      if (opts?.sellerIds?.length) qs.set('sellerIds', opts.sellerIds.join(','));
+      if (opts?.productId) qs.set('productId', opts.productId);
+      if (opts?.productIds?.length) qs.set('productIds', opts.productIds.join(','));
+      if (opts?.fresh) qs.set('fresh', '1');
+      const res = await fetch(`/api/shipping/serviceability?${qs.toString()}`, {
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json().catch(() => null);
+      if (data && typeof data === 'object' && 'serviceable' in data) {
+        return data;
+      }
+      if (!res.ok) {
+        throw new Error(data?.error || `Serviceability check failed (${res.status})`);
+      }
+      return data;
+    },
+    checkMultiVendor: async (payload: {
+      pincode: string;
+      sellerIds?: string[];
+      productIds?: string[];
+      items?: Array<{ productId?: string; sellerId?: string }>;
+      fresh?: boolean;
+    }) => {
+      const res = await fetch('/api/shipping/serviceability/multi-vendor', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (data && typeof data === 'object' && 'serviceable' in data) {
+        return data;
+      }
+      if (!res.ok) {
+        throw new Error(data?.error || `Multi-vendor serviceability check failed (${res.status})`);
+      }
+      return data;
     },
   },
 };

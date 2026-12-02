@@ -8,6 +8,9 @@ const AdminFinanceOpsPanel = lazy(() =>
 const AdminSupplyAndCmsPanel = lazy(() =>
   import('./AdminSupplyAndCmsPanel').then(m => ({ default: m.AdminSupplyAndCmsPanel }))
 );
+const AdminShippingDelhiveryPanel = lazy(() =>
+  import('./AdminShippingDelhiveryPanel').then(m => ({ default: m.AdminShippingDelhiveryPanel }))
+);
 import {
   ShieldCheck,
   TrendingUp,
@@ -24,7 +27,7 @@ import {
   Lock,
 } from 'lucide-react';
 
-type AdminTab = 'kpi' | 'sellers' | 'payouts' | 'catalog' | 'finance' | 'ops' | 'disputes' | 'settings';
+type AdminTab = 'kpi' | 'sellers' | 'payouts' | 'catalog' | 'finance' | 'shipping' | 'ops' | 'disputes' | 'settings';
 
 export const AdminDashboard: React.FC = () => {
   const {
@@ -193,6 +196,7 @@ export const AdminDashboard: React.FC = () => {
           { id: 'payouts', label: `Settlements (${sellerPayouts.filter(p => p.status === 'pending').length})` },
           { id: 'catalog', label: `Moderation (${products.length})` },
           { id: 'finance', label: 'Finance Ops' },
+          { id: 'shipping', label: 'Delhivery Shipping' },
           { id: 'ops', label: 'CMS, Procurement & Staff' },
           { id: 'disputes', label: `Returns (${sellerReturns.length})` },
           { id: 'settings', label: 'Rules & Commission' },
@@ -525,6 +529,12 @@ export const AdminDashboard: React.FC = () => {
       {activeAdminTab === 'finance' && (
         <Suspense fallback={<div className="p-4 text-xs text-zinc-500">Loading finance panel...</div>}>
           <AdminFinanceOpsPanel orders={orders} notify={notify} />
+        </Suspense>
+      )}
+
+      {activeAdminTab === 'shipping' && (
+        <Suspense fallback={<div className="p-4 text-xs text-zinc-500">Loading Delhivery shipping console...</div>}>
+          <AdminShippingDelhiveryPanel notify={notify} />
         </Suspense>
       )}
 
