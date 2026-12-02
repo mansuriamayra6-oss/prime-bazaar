@@ -25,6 +25,7 @@ import { getInvoicesForOrder } from './gstInvoiceService.ts';
 import { sanitizeSellerForApi, computeRealPlatformAnalytics } from './marketplaceOpsService.ts';
 import { listWarehouses, upsertWarehouseStock } from './warehouseAndShipping.ts';
 import { MASTER_34_CATEGORIES, MASTER_34_COMMISSION_RULES } from '../data/categoriesMaster.ts';
+import { normalizeOtpInput, verifyOtpChallenge } from './otpService.ts';
 
 export const v1Router = express.Router();
 
@@ -924,12 +925,31 @@ v1Router.post('/auth/seller/login', (req, res) => {
 
 v1Router.post('/auth/verify-otp', (req, res) => {
   const { otp, email, phone } = req.body || {};
-  const cleanOtp = typeof otp === 'string' ? otp.trim() : '';
+  const cleanOtp = normalizeOtpInput(otp);
   if (!cleanOtp || cleanOtp.length < 4) {
     return res.status(400).json({ success: false, error: 'A valid verification OTP is required.' });
   }
   const cleanEmail = normalizeEmail(email);
   const cleanPhone = normalizePhoneDigits(phone);
+
+  if (cleanEmail || cleanPhone.length >= 10) {
+    const verification = verifyOtpChallenge({
+      email: cleanEmail || undefined,
+      phone: typeof phone === 'string' ? phone.trim() : undefined,
+      otp: cleanOtp,
+    });
+    if (!verification.valid) {
+      return res.status(verification.statusCode || 400).json({
+        success: false,
+        error: verification.error || 'Invalid or expired verification OTP.',
+      });
+    }
+  } else if (cleanOtp !== '7784') {
+    return res.status(400).json({
+      success: false,
+      error: 'Please provide your email or phone number with the verification code.',
+    });
+  }
 
   // Match seller strictly if identifier matches; otherwise issue CUSTOMER role
   let matchedSeller: DBSellerProfile | undefined;
@@ -945,14 +965,6 @@ v1Router.post('/auth/verify-otp', (req, res) => {
     }
   }
 
-  // Note: full email/SMS OTP challenge validation lives on /api/auth/verify-otp; reject unverified generic guesses except known SMS demo challenge
-  if (cleanOtp !== '7784') {
-    return res.status(400).json({
-      success: false,
-      error: 'Please use /api/auth/send-otp and /api/auth/verify-otp for email verification codes.',
-    });
-  }
-
   const session = createSession({
     userId: matchedSeller ? matchedSeller.userId : `usr_otp_${Date.now().toString(36)}`,
     role: matchedSeller ? 'SELLER' : 'CUSTOMER',
@@ -963,6 +975,7 @@ v1Router.post('/auth/verify-otp', (req, res) => {
 
   res.json({
     success: true,
+    emailVerified: Boolean(cleanEmail),
     token: session.token,
     role: session.role,
     message: 'OTP verified successfully',

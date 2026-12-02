@@ -157,8 +157,22 @@ export function resetDelhiveryTelemetryForTesting() {
   telemetryState.failedChecks = 0;
 }
 
+export function normalizeDelhiveryToken(rawValue: string | undefined): string {
+  let token = String(rawValue || '').trim();
+  // Strip accidental surrounding quotes from env secret entry
+  if (
+    (token.startsWith('"') && token.endsWith('"')) ||
+    (token.startsWith("'") && token.endsWith("'"))
+  ) {
+    token = token.slice(1, -1).trim();
+  }
+  // Strip accidental "Token " or "Bearer " prefix if user pasted full header value
+  token = token.replace(/^(?:token|bearer)\s+/i, '').trim();
+  return token;
+}
+
 export function getDelhiveryConfig() {
-  const token = (process.env.DELHIVERY_API_TOKEN || '').trim();
+  const token = normalizeDelhiveryToken(process.env.DELHIVERY_API_TOKEN);
   const rawEnv = (process.env.DELHIVERY_ENVIRONMENT || 'production').trim().toLowerCase();
   const environment: DelhiveryEnvironment =
     rawEnv === 'staging' || rawEnv === 'sandbox' ? 'staging' : 'production';

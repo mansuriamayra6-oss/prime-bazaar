@@ -1,4 +1,5 @@
-
+# GitHub Actions VPS deployment workflow template.
+# Copy to .github/workflows/deploy.yml directly on GitHub (or enable 'Workflows: Read & write' on the AI Studio GitHub App).
 name: Build & Deploy
 
 on:

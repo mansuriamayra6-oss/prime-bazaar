@@ -118,8 +118,13 @@ export const SellerRegistrationModal: React.FC<SellerRegistrationModalProps> = (
       if (res.deliveryFailed || !res.success) {
         setOtpSent(false);
         setUnauthorizedIp(res.outboundIp || null);
-        setOtpError(res.message || res.deliveryNotice || 'Brevo SMTP delivery failed.');
-        notify('Brevo rejected the SMTP connection. See IP authorization steps below.');
+        const errMsg = res.message || res.deliveryNotice || 'Brevo email delivery failed.';
+        setOtpError(errMsg);
+        notify(
+          res.isUnauthorizedIp
+            ? 'Brevo rejected the SMTP connection. See IP authorization steps below.'
+            : errMsg
+        );
       } else {
         setOtpSent(true);
         setOtpNotice(res.message || `6-digit OTP sent via Brevo to ${cleanEmail}`);
@@ -380,9 +385,14 @@ export const SellerRegistrationModal: React.FC<SellerRegistrationModalProps> = (
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
                         maxLength={6}
                         value={otp}
-                        onChange={e => setOtp(e.target.value.replace(/\s+/g, ''))}
+                        onChange={e => {
+                          setOtp(e.target.value.replace(/\D/g, '').slice(0, 6));
+                          if (otpError) setOtpError(null);
+                        }}
                         placeholder="••••••"
                         className="w-36 text-center text-lg font-mono font-bold tracking-widest py-2 rounded-xl border border-rose-300 dark:border-rose-700 bg-white dark:bg-zinc-900"
                       />

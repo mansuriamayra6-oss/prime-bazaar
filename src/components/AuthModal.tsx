@@ -20,6 +20,7 @@ export const AuthModal: React.FC = () => {
   const [otpSent, setOtpSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [serverNotice, setServerNotice] = useState<string | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -85,13 +86,14 @@ export const AuthModal: React.FC = () => {
     }
   };
 
-  const handleSendOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (method === 'phone' && phone.length < 10) {
+  const dispatchOtp = async () => {
+    const cleanPhone = phone.replace(/\D/g, '').trim();
+    const cleanEmail = email.trim();
+    if (method === 'phone' && cleanPhone.length < 10) {
       notify('Please enter a valid 10-digit mobile number.');
       return;
     }
-    if (method === 'email' && !email.includes('@')) {
+    if (method === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
       notify('Please enter a valid email address.');
       return;
     }
@@ -99,10 +101,11 @@ export const AuthModal: React.FC = () => {
     setLoading(true);
     setOtpCode('');
     setServerNotice(null);
+    setVerifyError(null);
     try {
       const res = await api.auth.sendOtp(
-        method === 'phone' ? `+91 ${phone}` : undefined,
-        method === 'email' ? email : undefined,
+        method === 'phone' ? `+91 ${cleanPhone}` : undefined,
+        method === 'email' ? cleanEmail : undefined,
         fullName.trim() || undefined
       );
       if (res.deliveryFailed || !res.success) {
@@ -118,32 +121,58 @@ export const AuthModal: React.FC = () => {
         notify(res.message || 'Verification code dispatched!');
       }
     } catch (err: any) {
-      notify(err.message || 'Failed to send verification code.');
+      const msg = err.message || 'Failed to send verification code.';
+      setServerNotice(msg);
+      notify(msg);
     } finally {
       setLoading(false);
     }
   };
 
+  const handleSendOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await dispatchOtp();
+  };
+
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanOtp = otpCode.replace(/\D/g, '').trim();
+    const cleanEmail = email.trim();
+    const cleanPhone = phone.replace(/\D/g, '').trim();
+    if (cleanOtp.length < 4) {
+      const msg = method === 'email'
+        ? 'Please enter the 6-digit verification code sent to your email.'
+        : 'Please enter the verification code.';
+      setVerifyError(msg);
+      notify(msg);
+      return;
+    }
+
     setLoading(true);
+    setVerifyError(null);
     try {
       const res = await api.auth.verifyOtp({
-        phone: method === 'phone' ? `+91 ${phone}` : undefined,
-        email: method === 'email' ? email : undefined,
-        otp: otpCode,
-        name: fullName,
+        phone: method === 'phone' ? `+91 ${cleanPhone}` : undefined,
+        email: method === 'email' ? cleanEmail : undefined,
+        otp: cleanOtp,
+        name: fullName.trim() || undefined,
       });
 
       if (res.user) {
         loginUser(res.user.name, res.user.phone, res.user.email, res.token);
         setIsAuthOpen(false);
         setOtpSent(false);
+        setOtpCode('');
+        setServerNotice(null);
+        setVerifyError(null);
         setPhone('');
         setEmail('');
+        notify('Account verified and signed in!');
       }
     } catch (err: any) {
-      notify(err.message || 'Invalid verification code.');
+      const msg = err.message || 'Invalid verification code.';
+      setVerifyError(msg);
+      notify(msg);
     } finally {
       setLoading(false);
     }
@@ -306,7 +335,11 @@ export const AuthModal: React.FC = () => {
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setMethod('phone')}
+                  onClick={() => {
+                    setMethod('phone');
+                    setServerNotice(null);
+                    setVerifyError(null);
+                  }}
                   className={`flex-1 py-1 text-[11px] font-semibold rounded-lg border transition-all ${
                     method === 'phone' ? 'border-emerald-600 text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40' : 'border-zinc-200 dark:border-zinc-700 text-zinc-500'
                   }`}
@@ -315,7 +348,11 @@ export const AuthModal: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMethod('email')}
+                  onClick={() => {
+                    setMethod('email');
+                    setServerNotice(null);
+                    setVerifyError(null);
+                  }}
                   className={`flex-1 py-1 text-[11px] font-semibold rounded-lg border transition-all ${
                     method === 'email' ? 'border-emerald-600 text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40' : 'border-zinc-200 dark:border-zinc-700 text-zinc-500'
                   }`}
@@ -406,18 +443,29 @@ export const AuthModal: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                  Enter Verification Code (4 or 6 Digits)
+                  Enter Verification Code ({method === 'email' ? '6 Digits' : '4 Digits'})
                 </label>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
                   maxLength={6}
                   required
                   value={otpCode}
-                  onChange={e => setOtpCode(e.target.value.trim())}
-                  placeholder="••••••"
+                  onChange={e => {
+                    setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    if (verifyError) setVerifyError(null);
+                  }}
+                  placeholder={method === 'email' ? '••••••' : '••••'}
                   className="w-full p-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-center text-xl font-mono tracking-widest font-bold focus:outline-none focus:border-emerald-600"
                 />
               </div>
+
+              {verifyError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 font-medium text-center">
+                  {verifyError}
+                </div>
+              )}
 
               <button
                 type="submit"
@@ -428,13 +476,27 @@ export const AuthModal: React.FC = () => {
                 <span>{loading ? 'Verifying with Backend...' : 'Verify & Sign In'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setOtpSent(false)}
-                className="w-full text-xs text-zinc-500 hover:underline text-center"
-              >
-                Change Mobile / Email
-              </button>
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void dispatchOtp()}
+                  className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline disabled:opacity-50"
+                >
+                  Resend OTP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpSent(false);
+                    setVerifyError(null);
+                    setOtpCode('');
+                  }}
+                  className="text-xs text-zinc-500 hover:underline"
+                >
+                  Change Mobile / Email
+                </button>
+              </div>
             </form>
           )
         ) : authMode === 'password' ? (

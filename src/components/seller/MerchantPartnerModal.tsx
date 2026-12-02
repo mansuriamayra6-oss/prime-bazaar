@@ -91,8 +91,13 @@ export const MerchantPartnerModal: React.FC = () => {
       );
       if (res.deliveryFailed || !res.success) {
         setOtpSent(false);
-        setOtpError(res.message || res.deliveryNotice || 'Brevo SMTP delivery failed.');
-        notify('Brevo rejected the SMTP connection. Check Authorized IPs in Brevo.');
+        const errMsg = res.message || res.deliveryNotice || 'Brevo email delivery failed.';
+        setOtpError(errMsg);
+        notify(
+          res.isUnauthorizedIp
+            ? 'Brevo rejected the SMTP connection. Check Authorized IPs in Brevo.'
+            : errMsg
+        );
       } else {
         setOtpSent(true);
         if (res.channel === 'sms' && res.codeHint) {
@@ -116,18 +121,20 @@ export const MerchantPartnerModal: React.FC = () => {
     e.preventDefault();
     const target = phoneOrEmail.trim();
     if (loginMethod === 'otp') {
-      if (!target || otpCode.trim().length < 4) {
+      const cleanOtp = otpCode.replace(/\D/g, '').trim();
+      if (!target || cleanOtp.length < 4) {
         notify('Please enter your email/phone and the verification code.');
         return;
       }
       const isEmail = target.includes('@');
       setIsVerifyingOtp(true);
       setOtpError(null);
+      let verifyRes: any = null;
       try {
-        await api.auth.verifyOtp({
+        verifyRes = await api.auth.verifyOtp({
           email: isEmail ? target : undefined,
           phone: isEmail ? undefined : target,
-          otp: otpCode.trim(),
+          otp: cleanOtp,
         });
       } catch (err: any) {
         const msg = err.message || 'Invalid or expired OTP code.';
@@ -138,9 +145,11 @@ export const MerchantPartnerModal: React.FC = () => {
       }
       setIsVerifyingOtp(false);
 
-      const matchedSeller = sellers.find(s =>
-        s.phone?.includes(target) || s.email?.toLowerCase() === target.toLowerCase()
-      ) || sellers[0];
+      const resolvedSellerId = verifyRes?.user?.sellerId;
+      const matchedSeller =
+        (resolvedSellerId && sellers.find(s => s.id === resolvedSellerId)) ||
+        sellers.find(s => s.phone?.includes(target) || s.email?.toLowerCase() === target.toLowerCase()) ||
+        sellers[0];
 
       setCurrentSellerId(matchedSeller.id);
       setActivePortal('seller');
@@ -357,10 +366,15 @@ export const MerchantPartnerModal: React.FC = () => {
                     <div className="flex gap-2">
                       <input
                         type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
                         maxLength={6}
                         placeholder="Enter 6-digit OTP"
                         value={otpCode}
-                        onChange={e => setOtpCode(e.target.value.replace(/\s+/g, ''))}
+                        onChange={e => {
+                          setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                          if (otpError) setOtpError(null);
+                        }}
                         className="flex-1 font-mono tracking-widest text-center text-sm font-bold py-2.5 bg-zinc-50 dark:bg-zinc-800/80 border border-zinc-300 dark:border-zinc-700 rounded-xl text-zinc-900 dark:text-white focus:outline-none focus:border-emerald-500"
                       />
                       <button

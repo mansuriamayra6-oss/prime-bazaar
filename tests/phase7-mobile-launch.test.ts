@@ -379,7 +379,7 @@ describe('Phase 7: Capacitor Mobile Apps, Biometric Auth, Push, Barcode/Camera, 
     expect(indexHtml).not.toContain('user-scalable=no');
     expect(indexHtml).not.toContain('maximum-scale=1.0');
 
-    const deployYml = fs.readFileSync(path.join(root, '.github', 'workflows', 'deploy.yml'), 'utf8');
+    const deployYml = fs.readFileSync(path.join(root, 'scripts', 'deploy.workflow.yml'), 'utf8');
     expect(deployYml).toContain('200.97.161.238');
     expect(deployYml).toContain('systemctl restart primebazaar');
 

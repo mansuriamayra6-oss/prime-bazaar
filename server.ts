@@ -74,6 +74,7 @@ import {
 import { dbSellerWallets } from './src/server/v1Router.ts';
 import { createShippingRouter } from './src/server/shippingRouter.ts';
 import { getDelhiveryConfig } from './src/server/delhiveryService.ts';
+import { issueOtpChallenge, verifyOtpChallenge } from './src/server/otpService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -295,7 +296,23 @@ async function getOutboundIp(): Promise<string | null> {
   return cachedOutboundIp?.ip || null;
 }
 
-let cachedSmtpTransporter: { key: string; transporter: ReturnType<typeof nodemailer.createTransport> } | null = null;
+let testBrevoEmailHook:
+  | ((params: { toEmail: string; otpCode: string; recipientName?: string }) => Promise<BrevoEmailResult>)
+  | null = null;
+
+export function setBrevoEmailOtpHookForTesting(
+  fn: ((params: { toEmail: string; otpCode: string; recipientName?: string }) => Promise<BrevoEmailResult>) | null
+) {
+  testBrevoEmailHook = fn;
+}
+
+function cleanEnvSecret(rawValue: string | undefined): string {
+  let val = String(rawValue || '').trim();
+  if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
 
 function escapeEmailHtml(input: string): string {
   return String(input || '')
@@ -306,19 +323,14 @@ function escapeEmailHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function getPooledSmtpTransporter(smtpHost: string, smtpPort: number, smtpUser: string, smtpPass: string, timeoutMs: number) {
+function createFreshSmtpTransporter(smtpHost: string, smtpPort: number, smtpUser: string, smtpPass: string, timeoutMs: number) {
   const boundedTimeout = Math.min(Math.max(timeoutMs, 3000), 10000);
-  const key = `${smtpHost}:${smtpPort}:${smtpUser}:${crypto.createHash('sha256').update(smtpPass).digest('hex').slice(0, 8)}`;
-  if (cachedSmtpTransporter && cachedSmtpTransporter.key === key) {
-    return cachedSmtpTransporter.transporter;
-  }
-  const transporter = nodemailer.createTransport({
+  // Use fresh non-pooled connections for OTP/transactional emails so idle socket drops never stall verification
+  return nodemailer.createTransport({
     host: smtpHost,
     port: smtpPort,
     secure: smtpPort === 465,
-    pool: true,
-    maxConnections: 3,
-    maxMessages: 50,
+    pool: false,
     auth: {
       user: smtpUser,
       pass: smtpPass,
@@ -327,8 +339,6 @@ function getPooledSmtpTransporter(smtpHost: string, smtpPort: number, smtpUser: 
     greetingTimeout: boundedTimeout,
     socketTimeout: boundedTimeout,
   });
-  cachedSmtpTransporter = { key, transporter };
-  return transporter;
 }
 
 async function sendBrevoTransactionalEmail(params: {
@@ -340,29 +350,29 @@ async function sendBrevoTransactionalEmail(params: {
   bodyHtml: string;
   plainText: string;
 }): Promise<BrevoEmailResult> {
-  const apiKey = (process.env.EMAIL_PROVIDER_API_KEY || process.env.BREVO_API_KEY || '').trim();
-  const smtpHost = (process.env.SMTP_HOST || '').trim();
+  const apiKey = cleanEnvSecret(process.env.EMAIL_PROVIDER_API_KEY || process.env.BREVO_API_KEY);
+  const smtpHost = cleanEnvSecret(process.env.SMTP_HOST);
   const smtpPort = parseInt(String(process.env.SMTP_PORT || '587').replace(/[^\d]/g, ''), 10) || 587;
-  const smtpUser = (process.env.SMTP_USER || '').trim();
-  const smtpPass = (process.env.SMTP_PASS || '').trim();
+  const smtpUser = cleanEnvSecret(process.env.SMTP_USER);
+  const smtpPass = cleanEnvSecret(process.env.SMTP_PASS);
   const hasSmtp = Boolean(smtpHost && smtpUser && smtpPass);
   const hasCredentials = hasSmtp || Boolean(apiKey);
-  const rawEnabledFlag = (process.env.EMAIL_DELIVERY_ENABLED || '').trim().toLowerCase();
+  const rawEnabledFlag = cleanEnvSecret(process.env.EMAIL_DELIVERY_ENABLED).toLowerCase();
   const isEnabled = hasCredentials
     ? rawEnabledFlag !== 'disabled' && rawEnabledFlag !== 'off'
     : rawEnabledFlag !== 'false';
-  const fromEmail = (
-    process.env.EMAIL_FROM_ADDRESS ||
-    process.env.BREVO_SENDER_EMAIL ||
-    process.env.SMTP_FROM_EMAIL ||
-    'noreply@primebazaar.in'
-  ).trim();
-  const fromName = (
-    process.env.EMAIL_FROM_NAME ||
-    process.env.BREVO_SENDER_NAME ||
-    process.env.SMTP_FROM_NAME ||
-    'Prime Bazaar'
-  ).replace(/"/g, '').trim();
+  const fromEmail =
+    cleanEnvSecret(
+      process.env.EMAIL_FROM_ADDRESS ||
+        process.env.BREVO_SENDER_EMAIL ||
+        process.env.SMTP_FROM_EMAIL
+    ) || 'noreply@primebazaar.in';
+  const fromName =
+    cleanEnvSecret(
+      process.env.EMAIL_FROM_NAME ||
+        process.env.BREVO_SENDER_NAME ||
+        process.env.SMTP_FROM_NAME
+    ).replace(/"/g, '') || 'Prime Bazaar';
   const timeoutMs = parseInt(String(process.env.EMAIL_DELIVERY_TIMEOUT_MS || '10000').replace(/[^\d]/g, ''), 10) || 10000;
   const boundedTimeout = Math.min(Math.max(timeoutMs, 3000), 10000);
 
@@ -425,10 +435,10 @@ async function sendBrevoTransactionalEmail(params: {
     </html>
   `;
 
-  // 1. Primary path: Brevo SMTP Relay via pooled nodemailer when SMTP_* secrets are configured
+  // 1. Primary path: Brevo SMTP Relay via nodemailer when SMTP_* secrets are configured
   if (hasSmtp) {
+    const transporter = createFreshSmtpTransporter(smtpHost, smtpPort, smtpUser, smtpPass, boundedTimeout);
     try {
-      const transporter = getPooledSmtpTransporter(smtpHost, smtpPort, smtpUser, smtpPass, boundedTimeout);
       const headerName = (params.recipientName || '').replace(/["\r\n]/g, '').trim();
       const info = await transporter.sendMail({
         from: `"${fromName}" <${fromEmail}>`,
@@ -438,8 +448,22 @@ async function sendBrevoTransactionalEmail(params: {
         html: htmlContent,
       });
 
-      console.log('[Brevo SMTP Success]: Message ID', info.messageId, 'Accepted:', info.accepted);
-      return { success: true, messageId: info.messageId, transport: 'smtp' };
+      const accepted = Array.isArray(info.accepted) ? info.accepted : [];
+      const rejected = Array.isArray(info.rejected) ? info.rejected : [];
+      if (accepted.length === 0 || rejected.length > 0) {
+        const rejectMsg = `Brevo SMTP rejected recipient (${rejected.join(', ') || 'no accepted recipients'}).`;
+        console.warn('[Brevo SMTP Rejected]:', rejectMsg);
+        if (!apiKey) {
+          return {
+            success: false,
+            transport: 'smtp',
+            error: rejectMsg,
+          };
+        }
+      } else {
+        console.log('[Brevo SMTP Success]: Message ID', info.messageId, 'Accepted:', accepted);
+        return { success: true, messageId: info.messageId, transport: 'smtp' };
+      }
     } catch (smtpErr: any) {
       const msg = String(smtpErr?.message || 'SMTP connection failed');
       const isUnauthorizedIp = /525|unauthorized ip|unrecognized ip/i.test(msg);
@@ -454,6 +478,8 @@ async function sendBrevoTransactionalEmail(params: {
           error: msg,
         };
       }
+    } finally {
+      transporter.close();
     }
   }
 
@@ -474,6 +500,7 @@ async function sendBrevoTransactionalEmail(params: {
           sender: { name: fromName, email: fromEmail },
           to: [{ email: params.toEmail, name: params.recipientName || 'Prime Bazaar User' }],
           subject: params.subject,
+          textContent: params.plainText,
           htmlContent,
         }),
         signal: controller.signal,
@@ -512,6 +539,9 @@ async function sendBrevoEmailOtp(
   otpCode: string,
   recipientName?: string
 ): Promise<BrevoEmailResult> {
+  if (testBrevoEmailHook) {
+    return testBrevoEmailHook({ toEmail, otpCode, recipientName });
+  }
   const safeOtp = escapeEmailHtml(otpCode);
   return sendBrevoTransactionalEmail({
     toEmail,
@@ -700,7 +730,6 @@ interface DBPaymentIntent {
 
 // Seed Store
 export const users: Map<string, DBUser> = new Map();
-const otpStore: Map<string, { code: string; expiresAt: number; channel: 'email' | 'sms'; deliveryFailed?: boolean }> = new Map();
 export const orders: Map<string, DBOrder> = new Map();
 export const paymentIntents: Map<string, DBPaymentIntent> = new Map();
 
@@ -901,36 +930,39 @@ app.get('/api/health', (req, res) => {
 
 // 2. Authentication APIs
 app.post('/api/auth/send-otp', async (req, res) => {
-  const { phone, email, recipientName } = req.body;
-  const cleanEmail = typeof email === 'string' && email.includes('@') ? email.trim() : '';
+  const { phone, email, recipientName } = req.body || {};
+  const rawEmailInput = typeof email === 'string' ? email.trim() : '';
+  const cleanEmail = normalizeEmail(rawEmailInput);
   const cleanPhone = typeof phone === 'string' ? phone.trim() : '';
-  const target = cleanEmail || cleanPhone;
+  const cleanPhoneDigits = normalizePhoneDigits(cleanPhone);
 
-  if (!target) {
-    return res.status(400).json({ error: 'Please provide a valid phone number or email address' });
+  if (rawEmailInput && !isValidEmail(cleanEmail)) {
+    return res.status(400).json({ success: false, error: 'Please provide a valid email address.' });
+  }
+
+  const target = cleanEmail || cleanPhone;
+  if (!target || (!cleanEmail && cleanPhoneDigits.length < 10)) {
+    return res.status(400).json({ success: false, error: 'Please provide a valid phone number or email address.' });
   }
 
   const isEmail = Boolean(cleanEmail);
   // Generate 6-digit code for email OTPs (sent via Brevo), or 4-digit code for SMS-only mode
   const code = isEmail
-    ? Math.floor(100000 + Math.random() * 900000).toString()
+    ? String(crypto.randomInt(100000, 1000000))
     : '7784';
-
-  const expiresAt = Date.now() + 5 * 60 * 1000;
 
   let resolvedRecipientName = typeof recipientName === 'string' ? recipientName.trim() : '';
   if (!resolvedRecipientName && cleanEmail) {
     for (const u of users.values()) {
-      if (u.email?.toLowerCase() === cleanEmail.toLowerCase()) {
+      if (normalizeEmail(u.email) === cleanEmail) {
         resolvedRecipientName = u.name;
         break;
       }
     }
   }
 
-  let brevoResult: BrevoEmailResult | null = null;
   if (isEmail) {
-    brevoResult = await sendBrevoEmailOtp(cleanEmail, code, resolvedRecipientName || undefined);
+    const brevoResult = await sendBrevoEmailOtp(cleanEmail, code, resolvedRecipientName || undefined);
     if (!brevoResult.success) {
       const ipText = brevoResult.outboundIp ? ` (${brevoResult.outboundIp})` : '';
       const message = brevoResult.isUnauthorizedIp
@@ -949,16 +981,12 @@ app.post('/api/auth/send-otp', async (req, res) => {
       });
     }
 
-    const otpRecord = {
+    issueOtpChallenge({
+      channel: 'email',
+      email: cleanEmail,
+      phone: cleanPhone || undefined,
       code,
-      expiresAt,
-      channel: 'email' as const,
-      deliveryFailed: false,
-    };
-    otpStore.set(cleanEmail.toLowerCase(), otpRecord);
-    if (cleanPhone) {
-      otpStore.set(cleanPhone, otpRecord);
-    }
+    });
 
     return res.json({
       success: true,
@@ -971,13 +999,11 @@ app.post('/api/auth/send-otp', async (req, res) => {
     });
   }
 
-  const smsRecord = {
+  issueOtpChallenge({
+    channel: 'sms',
+    phone: cleanPhone,
     code,
-    expiresAt,
-    channel: 'sms' as const,
-    deliveryFailed: false,
-  };
-  otpStore.set(cleanPhone, smsRecord);
+  });
 
   res.json({
     success: true,
@@ -993,66 +1019,72 @@ app.post('/api/auth/verify-otp', (req, res) => {
   const cleanEmail = normalizeEmail(email);
   const cleanPhone = typeof phone === 'string' ? phone.trim() : '';
   const cleanPhoneDigits = normalizePhoneDigits(cleanPhone);
-  const entry =
-    (cleanEmail ? otpStore.get(cleanEmail) : undefined) ||
-    (cleanPhone ? otpStore.get(cleanPhone) : undefined) ||
-    (cleanPhoneDigits ? otpStore.get(cleanPhoneDigits) : undefined);
 
-  const cleanOtp = (typeof otp === 'string' ? otp : '').trim();
-  const isNotExpired = Boolean(entry && Date.now() <= entry.expiresAt);
-  const isValid = Boolean(
-    entry &&
-    isNotExpired &&
-    (entry.channel === 'email'
-      ? entry.code === cleanOtp
-      : entry.code === cleanOtp || cleanOtp === '7784')
-  );
+  const verification = verifyOtpChallenge({
+    email: cleanEmail || undefined,
+    phone: cleanPhone || undefined,
+    otp,
+  });
 
-  if (!isValid) {
-    const expired = entry && !isNotExpired;
-    return res.status(400).json({
-      error: !entry
-        ? 'Please request a verification OTP first.'
-        : expired
-          ? 'OTP has expired. Please request a new code.'
-          : 'Invalid OTP code. Please check your email inbox and enter the 6-digit code.',
+  if (!verification.valid) {
+    return res.status(verification.statusCode || 400).json({
+      success: false,
+      error: verification.error || 'Invalid or expired OTP code.',
     });
   }
 
-  // Clear used OTP
-  if (cleanEmail) otpStore.delete(cleanEmail);
-  if (cleanPhone) otpStore.delete(cleanPhone);
-  if (cleanPhoneDigits) otpStore.delete(cleanPhoneDigits);
-
-  // Check if identifier matches a registered seller account so seller OTP sign-in preserves SELLER role
+  // Check if identifier matches a registered seller account so seller OTP sign-in preserves SELLER role.
+  // When verifying via email OTP, prioritize exact email match before falling back to phone match.
   let matchedSellerId: string | undefined;
-  for (const s of serverSellers.values()) {
-    const emailMatch = cleanEmail && normalizeEmail(s.email) === cleanEmail;
-    const phoneMatch = cleanPhoneDigits.length >= 10 && normalizePhoneDigits(s.phone) === cleanPhoneDigits;
-    if (emailMatch || phoneMatch) {
-      matchedSellerId = s.id;
-      break;
-    }
-  }
-  if (!matchedSellerId) {
-    for (const s of dbSellers.values()) {
-      const emailMatch = cleanEmail && normalizeEmail(s.email) === cleanEmail;
-      const phoneMatch = cleanPhoneDigits.length >= 10 && normalizePhoneDigits(s.phone) === cleanPhoneDigits;
-      if (emailMatch || phoneMatch) {
+  if (cleanEmail) {
+    for (const s of serverSellers.values()) {
+      if (normalizeEmail(s.email) === cleanEmail) {
         matchedSellerId = s.id;
         break;
       }
     }
+    if (!matchedSellerId) {
+      for (const s of dbSellers.values()) {
+        if (normalizeEmail(s.email) === cleanEmail) {
+          matchedSellerId = s.id;
+          break;
+        }
+      }
+    }
+  }
+  if (!matchedSellerId && cleanPhoneDigits.length >= 10 && verification.channel !== 'email') {
+    for (const s of serverSellers.values()) {
+      if (normalizePhoneDigits(s.phone) === cleanPhoneDigits) {
+        matchedSellerId = s.id;
+        break;
+      }
+    }
+    if (!matchedSellerId) {
+      for (const s of dbSellers.values()) {
+        if (normalizePhoneDigits(s.phone) === cleanPhoneDigits) {
+          matchedSellerId = s.id;
+          break;
+        }
+      }
+    }
   }
 
-  // Find or create user via exact normalized email or exact normalized phone digits
+  // Find or create user via exact normalized email first, or exact normalized phone digits
   let user: DBUser | undefined;
-  for (const u of users.values()) {
-    const emailMatch = cleanEmail && normalizeEmail(u.email) === cleanEmail;
-    const phoneMatch = cleanPhoneDigits.length >= 10 && normalizePhoneDigits(u.phone) === cleanPhoneDigits;
-    if (emailMatch || phoneMatch) {
-      user = u;
-      break;
+  if (cleanEmail) {
+    for (const u of users.values()) {
+      if (normalizeEmail(u.email) === cleanEmail) {
+        user = u;
+        break;
+      }
+    }
+  }
+  if (!user && cleanPhoneDigits.length >= 10 && verification.channel !== 'email') {
+    for (const u of users.values()) {
+      if (normalizePhoneDigits(u.phone) === cleanPhoneDigits) {
+        user = u;
+        break;
+      }
     }
   }
 
@@ -1084,6 +1116,8 @@ app.post('/api/auth/verify-otp', (req, res) => {
 
   res.json({
     success: true,
+    channel: verification.channel,
+    emailVerified: verification.channel === 'email',
     token: session.token,
     user: sanitizeUser({
       ...user,
