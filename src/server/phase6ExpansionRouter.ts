@@ -119,6 +119,14 @@ export interface Phase6ExpansionRouterDeps {
   findUserByIdentifier?: (identifier: string) => any | undefined;
   createSessionForUser?: (user: any) => { token: string; user: any };
   verifyUserPassword?: (user: any, password: string) => boolean;
+  sendEmailNotification?: (params: {
+    toEmail: string;
+    recipientName?: string;
+    subject: string;
+    title: string;
+    body: string;
+    category?: string;
+  }) => Promise<{ success: boolean; messageId?: string; transport?: string; error?: string }>;
 }
 
 function resolveOptionalUserId(req: express.Request): string | undefined {
@@ -752,10 +760,26 @@ export function createPhase6ExpansionRouter(deps: Phase6ExpansionRouterDeps) {
     const prev = dbUserNotifications.get(req.auth!.userId) || [];
     dbUserNotifications.set(req.auth!.userId, [item, ...prev].slice(0, 50));
 
+    const targetEmail = String(req.body?.email || req.auth?.email || '').trim();
+    const shouldQueueEmail = Boolean(targetEmail && targetEmail.includes('@') && deps.sendEmailNotification);
+    if (shouldQueueEmail) {
+      void deps
+        .sendEmailNotification!({
+          toEmail: targetEmail,
+          recipientName: req.auth?.name || 'Valued Shopper',
+          subject: `${title} — Prime Bazaar`,
+          title,
+          body,
+          category,
+        })
+        .catch(() => {});
+    }
+
     return res.status(201).json({
       success: true,
       delivered: true,
       suppressedByPreference: false,
+      emailQueued: shouldQueueEmail,
       notification: item,
     });
   });

@@ -1220,7 +1220,13 @@ export const ProfileModal: React.FC = () => {
                               body: 'Your Prime Bazaar shipment status is active.',
                               deepLinkPath: '/orders',
                             });
-                            notify(res.delivered ? 'Test order push notification logged!' : 'Suppressed by preference.');
+                            notify(
+                              res.delivered
+                                ? res.emailQueued
+                                  ? 'Test notification & Brevo email dispatched!'
+                                  : 'Test order notification logged!'
+                                : 'Suppressed by preference.'
+                            );
                           } catch (err: any) {
                             notify(err?.message || 'Unable to send test notification.');
                           }

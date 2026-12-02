@@ -226,6 +226,20 @@ const phase6ExpansionRouter = createPhase6ExpansionRouter({
     };
   },
   verifyUserPassword: (user: DBUser, password: string) => verifyPassword(password, user?.passwordHash),
+  sendEmailNotification: async (params) => {
+    if (process.env.PRIMEBAZAAR_TEST_MODE === '1' || /@example\.(com|invalid)$/i.test(params.toEmail)) {
+      return { success: true, transport: 'api' };
+    }
+    return sendBrevoTransactionalEmail({
+      toEmail: params.toEmail,
+      recipientName: params.recipientName,
+      subject: params.subject,
+      badge: 'MARKETPLACE NOTIFICATION',
+      title: params.title,
+      bodyHtml: `<p>${escapeEmailHtml(params.body)}</p>`,
+      plainText: `${params.title}: ${params.body}`,
+    });
+  },
 });
 app.use('/api/v1', phase6ExpansionRouter);
 app.use('/api', phase6ExpansionRouter);
@@ -281,11 +295,51 @@ async function getOutboundIp(): Promise<string | null> {
   return cachedOutboundIp?.ip || null;
 }
 
-async function sendBrevoEmailOtp(
-  toEmail: string,
-  otpCode: string,
-  recipientName?: string
-): Promise<BrevoEmailResult> {
+let cachedSmtpTransporter: { key: string; transporter: ReturnType<typeof nodemailer.createTransport> } | null = null;
+
+function escapeEmailHtml(input: string): string {
+  return String(input || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getPooledSmtpTransporter(smtpHost: string, smtpPort: number, smtpUser: string, smtpPass: string, timeoutMs: number) {
+  const boundedTimeout = Math.min(Math.max(timeoutMs, 3000), 10000);
+  const key = `${smtpHost}:${smtpPort}:${smtpUser}:${crypto.createHash('sha256').update(smtpPass).digest('hex').slice(0, 8)}`;
+  if (cachedSmtpTransporter && cachedSmtpTransporter.key === key) {
+    return cachedSmtpTransporter.transporter;
+  }
+  const transporter = nodemailer.createTransport({
+    host: smtpHost,
+    port: smtpPort,
+    secure: smtpPort === 465,
+    pool: true,
+    maxConnections: 3,
+    maxMessages: 50,
+    auth: {
+      user: smtpUser,
+      pass: smtpPass,
+    },
+    connectionTimeout: boundedTimeout,
+    greetingTimeout: boundedTimeout,
+    socketTimeout: boundedTimeout,
+  });
+  cachedSmtpTransporter = { key, transporter };
+  return transporter;
+}
+
+async function sendBrevoTransactionalEmail(params: {
+  toEmail: string;
+  recipientName?: string;
+  subject: string;
+  badge: string;
+  title: string;
+  bodyHtml: string;
+  plainText: string;
+}): Promise<BrevoEmailResult> {
   const apiKey = (process.env.EMAIL_PROVIDER_API_KEY || process.env.BREVO_API_KEY || '').trim();
   const smtpHost = (process.env.SMTP_HOST || '').trim();
   const smtpPort = parseInt(String(process.env.SMTP_PORT || '587').replace(/[^\d]/g, ''), 10) || 587;
@@ -309,7 +363,8 @@ async function sendBrevoEmailOtp(
     process.env.SMTP_FROM_NAME ||
     'Prime Bazaar'
   ).replace(/"/g, '').trim();
-  const timeoutMs = parseInt(String(process.env.EMAIL_DELIVERY_TIMEOUT_MS || '15000').replace(/[^\d]/g, ''), 10) || 15000;
+  const timeoutMs = parseInt(String(process.env.EMAIL_DELIVERY_TIMEOUT_MS || '10000').replace(/[^\d]/g, ''), 10) || 10000;
+  const boundedTimeout = Math.min(Math.max(timeoutMs, 3000), 10000);
 
   if (!isEnabled) {
     console.log('[Brevo Email] Email delivery disabled via EMAIL_DELIVERY_ENABLED.');
@@ -324,22 +379,16 @@ async function sendBrevoEmailOtp(
     };
   }
 
-  if (rawEnabledFlag === 'false') {
-    console.log('[Brevo Email] Brevo credentials are configured; proceeding with email delivery (overriding template EMAIL_DELIVERY_ENABLED=false).');
-  }
-
-  const safeRecipientName = (recipientName || 'Partner')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  const safeRecipientName = escapeEmailHtml(params.recipientName || 'Partner');
+  const safeBadge = escapeEmailHtml(params.badge);
+  const safeTitle = escapeEmailHtml(params.title);
 
   const htmlContent = `
     <!DOCTYPE html>
     <html lang="en">
     <head>
       <meta charset="utf-8">
-      <title>Prime Bazaar Verification</title>
+      <title>${safeTitle}</title>
       <style>
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f4f4f5; margin: 0; padding: 24px; color: #18181b; }
         .card { max-width: 480px; margin: 0 auto; background: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e4e4e7; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.06); }
@@ -363,45 +412,29 @@ async function sendBrevoEmailOtp(
           <div class="tagline">Shop Smarter. Live Better.</div>
         </div>
         <div class="body">
-          <div class="badge">SECURE VERIFICATION OTP</div>
+          <div class="badge">${safeBadge}</div>
           <div class="greeting">Hello ${safeRecipientName},</div>
-          <div class="text">Use the one-time verification code below to verify your Prime Bazaar account:</div>
-          <div class="otp-box">
-            <div class="otp-code">${otpCode}</div>
-          </div>
-          <div class="expiry-note">Valid for <strong>5 minutes</strong>. Never share this code with anyone.</div>
+          <div class="text">${params.bodyHtml}</div>
         </div>
         <div class="footer">
-          Delivered securely via ${fromName} (${fromEmail})<br>
-          If you did not request this OTP, you can safely ignore this email.
+          Delivered securely via ${escapeEmailHtml(fromName)} (${escapeEmailHtml(fromEmail)})<br>
+          Prime Bazaar Marketplace Transactional Alert
         </div>
       </div>
     </body>
     </html>
   `;
 
-  // 1. Primary path: Brevo SMTP Relay via nodemailer when SMTP_* secrets are configured
+  // 1. Primary path: Brevo SMTP Relay via pooled nodemailer when SMTP_* secrets are configured
   if (hasSmtp) {
     try {
-      const transporter = nodemailer.createTransport({
-        host: smtpHost,
-        port: smtpPort,
-        secure: smtpPort === 465,
-        auth: {
-          user: smtpUser,
-          pass: smtpPass,
-        },
-        connectionTimeout: timeoutMs,
-        greetingTimeout: timeoutMs,
-        socketTimeout: timeoutMs,
-      });
-
-      const headerName = (recipientName || '').replace(/["\r\n]/g, '').trim();
+      const transporter = getPooledSmtpTransporter(smtpHost, smtpPort, smtpUser, smtpPass, boundedTimeout);
+      const headerName = (params.recipientName || '').replace(/["\r\n]/g, '').trim();
       const info = await transporter.sendMail({
         from: `"${fromName}" <${fromEmail}>`,
-        to: headerName ? `"${headerName}" <${toEmail}>` : toEmail,
-        subject: `Prime Bazaar - Your Verification Code: ${otpCode}`,
-        text: `Hello ${headerName || 'Partner'}, your Prime Bazaar verification OTP is ${otpCode}. It is valid for 5 minutes.`,
+        to: headerName ? `"${headerName}" <${params.toEmail}>` : params.toEmail,
+        subject: params.subject,
+        text: params.plainText,
         html: htmlContent,
       });
 
@@ -409,7 +442,7 @@ async function sendBrevoEmailOtp(
       return { success: true, messageId: info.messageId, transport: 'smtp' };
     } catch (smtpErr: any) {
       const msg = String(smtpErr?.message || 'SMTP connection failed');
-      const isUnauthorizedIp = /525|unauthorized ip/i.test(msg);
+      const isUnauthorizedIp = /525|unauthorized ip|unrecognized ip/i.test(msg);
       const outboundIp = isUnauthorizedIp ? await getOutboundIp() : null;
       console.warn('[Brevo SMTP Exception]:', msg, outboundIp ? `(Outbound IP: ${outboundIp})` : '');
       if (!apiKey) {
@@ -428,7 +461,7 @@ async function sendBrevoEmailOtp(
   if (apiKey) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      const timeout = setTimeout(() => controller.abort(), boundedTimeout);
 
       const response = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
@@ -439,18 +472,28 @@ async function sendBrevoEmailOtp(
         },
         body: JSON.stringify({
           sender: { name: fromName, email: fromEmail },
-          to: [{ email: toEmail, name: recipientName || 'Prime Bazaar User' }],
-          subject: `Prime Bazaar - Your Verification Code: ${otpCode}`,
+          to: [{ email: params.toEmail, name: params.recipientName || 'Prime Bazaar User' }],
+          subject: params.subject,
           htmlContent,
         }),
         signal: controller.signal,
       });
       clearTimeout(timeout);
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        console.warn('[Brevo API Notice]:', data);
-        return { success: false, transport: 'api', error: data.message || `Brevo status ${response.status}` };
+        const msg = String(data?.message || `Brevo status ${response.status}`);
+        const isUnauthorizedIp =
+          response.status === 401 && /unrecognized ip|unauthorized ip|ip address/i.test(msg);
+        const outboundIp = isUnauthorizedIp ? await getOutboundIp() : null;
+        console.warn('[Brevo API Notice]:', msg, outboundIp ? `(Outbound IP: ${outboundIp})` : '');
+        return {
+          success: false,
+          transport: 'api',
+          outboundIp,
+          isUnauthorizedIp,
+          error: msg,
+        };
       }
 
       console.log('[Brevo API Success]: Message ID', data.messageId);
@@ -462,6 +505,29 @@ async function sendBrevoEmailOtp(
   }
 
   return { success: false, error: 'Unable to dispatch email via Brevo.' };
+}
+
+async function sendBrevoEmailOtp(
+  toEmail: string,
+  otpCode: string,
+  recipientName?: string
+): Promise<BrevoEmailResult> {
+  const safeOtp = escapeEmailHtml(otpCode);
+  return sendBrevoTransactionalEmail({
+    toEmail,
+    recipientName,
+    subject: `Prime Bazaar - Your Verification Code: ${otpCode}`,
+    badge: 'SECURE VERIFICATION OTP',
+    title: 'Prime Bazaar Verification',
+    bodyHtml: `
+      <div>Use the one-time verification code below to verify your Prime Bazaar account:</div>
+      <div class="otp-box" style="margin-top:18px;">
+        <div class="otp-code">${safeOtp}</div>
+      </div>
+      <div class="expiry-note">Valid for <strong>5 minutes</strong>. Never share this code with anyone.</div>
+    `,
+    plainText: `Hello ${recipientName || 'Partner'}, your Prime Bazaar verification OTP is ${otpCode}. It is valid for 5 minutes.`,
+  });
 }
 
 // ==========================================
@@ -2344,6 +2410,28 @@ app.post('/api/orders', async (req, res) => {
       productIds: quote.items.map((it) => it.productId),
     });
     const completedReferral = completeReferralOnOrder(resolvedUserId, orderId);
+
+    // Non-blocking Brevo order confirmation email notification (never delays checkout response)
+    const notifyEmail = newOrder.customerEmail;
+    if (
+      notifyEmail &&
+      isValidEmail(notifyEmail) &&
+      process.env.PRIMEBAZAAR_TEST_MODE !== '1' &&
+      !/@example\.(com|invalid)$/i.test(notifyEmail)
+    ) {
+      void sendBrevoTransactionalEmail({
+        toEmail: notifyEmail,
+        recipientName: address?.fullName || 'Valued Shopper',
+        subject: `Order Confirmed #${newOrder.orderNumber} — Prime Bazaar`,
+        badge: 'ORDER CONFIRMATION',
+        title: `Order Confirmed #${newOrder.orderNumber}`,
+        bodyHtml: `
+          <div>Your order <strong>#${escapeEmailHtml(newOrder.orderNumber)}</strong> has been confirmed for <strong>₹${Number(newOrder.totalAmount).toLocaleString('en-IN')}</strong>.</div>
+          <div class="expiry-note" style="margin-top:12px;">Payment Method: <strong>${escapeEmailHtml(String(effectiveMethod).toUpperCase())}</strong> · Invoice: <strong>${escapeEmailHtml(primaryInvoiceNumber)}</strong></div>
+        `,
+        plainText: `Your Prime Bazaar order #${newOrder.orderNumber} (₹${newOrder.totalAmount}) is confirmed. Invoice: ${primaryInvoiceNumber}.`,
+      }).catch(() => {});
+    }
 
     res.status(201).json({
       success: true,
